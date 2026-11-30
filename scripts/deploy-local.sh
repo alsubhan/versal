@@ -45,6 +45,9 @@ Environment Variables:
     ~/Documents, also when the script runs with sudo (files stay owned by you).
     Run without sudo once your user is in the docker group.
 
+    The Supabase Studio password (DASHBOARD_PASSWORD in the Supabase .env) is set to
+    SUPABASE_ANON_KEY from the repo's .env while it still has its default value.
+
 Examples:
     ./scripts/deploy-local.sh --target all  --project-name versal --core
     ./deploy-local.sh --target supabase
@@ -627,9 +630,20 @@ if ! grep -q "^POSTGRES_PASSWORD=" "${SUPABASE_ENV_FILE}" 2>/dev/null; then
   POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-${SUPABASE_DB_PASSWORD:-supabase}}"
   update_env_key "POSTGRES_PASSWORD" "${POSTGRES_PASSWORD}" "${SUPABASE_ENV_FILE}"
 fi
-# Also set DASHBOARD_PASSWORD if not set
-if ! grep -q "^DASHBOARD_PASSWORD=" "${SUPABASE_ENV_FILE}" 2>/dev/null; then
-  update_env_key "DASHBOARD_PASSWORD" "supabase" "${SUPABASE_ENV_FILE}"
+# Studio dashboard password (Kong basic auth): replace the upstream placeholder, or an
+# unset/old default, with the Versal app's SUPABASE_ANON_KEY from the repo .env.
+# A password you set yourself is kept.
+DASHBOARD_PASSWORD_PLACEHOLDER="this_password_is_insecure_and_should_be_updated"
+CURRENT_DASHBOARD_PASSWORD="$(read_env_file_value DASHBOARD_PASSWORD "${SUPABASE_ENV_FILE}")"
+if [[ -z "${CURRENT_DASHBOARD_PASSWORD}" ]] || \
+   [[ "${CURRENT_DASHBOARD_PASSWORD}" == "${DASHBOARD_PASSWORD_PLACEHOLDER}" ]] || \
+   [[ "${CURRENT_DASHBOARD_PASSWORD}" == "supabase" ]]; then
+  APP_ANON_KEY="$(read_env_file_value SUPABASE_ANON_KEY "${ENV_FILE}")"
+  if [[ -z "${APP_ANON_KEY}" ]] || [[ "${APP_ANON_KEY}" == "your-anon-key-here" ]]; then
+    APP_ANON_KEY="${ANON_KEY}"
+  fi
+  update_env_key "DASHBOARD_PASSWORD" "${APP_ANON_KEY}" "${SUPABASE_ENV_FILE}"
+  echo "✓ Studio password (DASHBOARD_PASSWORD) set to SUPABASE_ANON_KEY from ${ENV_FILE}"
 fi
 if ! grep -q "^POSTGRES_DB=" "${SUPABASE_ENV_FILE}" 2>/dev/null; then
   update_env_key "POSTGRES_DB" "postgres" "${SUPABASE_ENV_FILE}"
