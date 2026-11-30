@@ -6,8 +6,25 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-SUPABASE_DATA_ROOT="${SUPABASE_DATA_ROOT:-${HOME}/Documents}"
-mkdir -p "${SUPABASE_DATA_ROOT}"
+
+# Files go to SUPABASE_DATA_ROOT: from the environment, else from the repo's .env,
+# else ~/Documents of the person who ran this script, also under sudo.
+# shellcheck source=lib/invoking-user.sh
+source "${SCRIPT_DIR}/lib/invoking-user.sh"
+resolve_invoking_user
+resolve_supabase_data_root "${REPO_ROOT}/.env"
+as_invoking_user mkdir -p "${SUPABASE_DATA_ROOT}" 2>/dev/null || mkdir -p "${SUPABASE_DATA_ROOT}"
+
+# Nothing here needs root, so under sudo re-run as the person who ran sudo and the
+# files are theirs. Stay root only if they can't write to the data folder.
+if [[ "${UNDER_SUDO}" == "true" ]] && as_invoking_user test -w "${SUPABASE_DATA_ROOT}"; then
+  ENV_ARGS=("SUPABASE_DATA_ROOT=${SUPABASE_DATA_ROOT}")
+  if [[ -n "${SUPABASE_REF:-}" ]]; then
+    ENV_ARGS+=("SUPABASE_REF=${SUPABASE_REF}")
+  fi
+  exec sudo -u "${INVOKING_USER}" -H -- env "${ENV_ARGS[@]}" bash "${SCRIPT_DIR}/$(basename "${BASH_SOURCE[0]}")" "$@"
+fi
+
 SUPABASE_DOCKER_DIR="${SUPABASE_DATA_ROOT}/supabase-docker"
 SUPABASE_REPO_DIR="${SUPABASE_DATA_ROOT}/.supabase-repo"
 SUPABASE_REPO_URL="https://github.com/supabase/supabase.git"
