@@ -655,6 +655,64 @@ if ! grep -q "^POSTGRES_PORT=" "${SUPABASE_ENV_FILE}" 2>/dev/null; then
 fi
 echo "✓ Keys synced to ${SUPABASE_ENV_FILE}"
 
+# Supabase Auth settings, driven by the repo's .env like the keys above.
+# Sign-up: the upstream defaults require email confirmation through a mail server that
+# isn't part of this setup, so every sign-up fails. SUPABASE_MAILER_AUTOCONFIRM (default
+# true) turns accounts on right away; set it to false once SMTP_* in the Supabase .env
+# points at a real mail server.
+echo ""
+echo "Syncing auth settings to Supabase .env file..."
+AUTH_AUTOCONFIRM="$(printf '%s' "${SUPABASE_MAILER_AUTOCONFIRM:-true}" | tr '[:upper:]' '[:lower:]')"
+AUTH_DISABLE_SIGNUP="$(printf '%s' "${SUPABASE_DISABLE_SIGNUP:-false}" | tr '[:upper:]' '[:lower:]')"
+for flag in "SUPABASE_MAILER_AUTOCONFIRM=${AUTH_AUTOCONFIRM}" "SUPABASE_DISABLE_SIGNUP=${AUTH_DISABLE_SIGNUP}"; do
+  if [[ "${flag#*=}" != "true" && "${flag#*=}" != "false" ]]; then
+    echo "Error: ${flag%%=*} in ${ENV_FILE} must be true or false (got '${flag#*=}')" >&2
+    exit 1
+  fi
+done
+update_env_key "ENABLE_EMAIL_AUTOCONFIRM" "${AUTH_AUTOCONFIRM}" "${SUPABASE_ENV_FILE}"
+update_env_key "DISABLE_SIGNUP" "${AUTH_DISABLE_SIGNUP}" "${SUPABASE_ENV_FILE}"
+echo "  ENABLE_EMAIL_AUTOCONFIRM=${AUTH_AUTOCONFIRM}, DISABLE_SIGNUP=${AUTH_DISABLE_SIGNUP}"
+
+# Public address: SUPABASE_PUBLIC_URL in the repo's .env (e.g. https://versal.example.com).
+# The app's nginx forwards the Supabase APIs (/auth/v1, /rest/v1, ...), so Supabase's
+# public URL is the address people open Versal at. Copy it into the Supabase .env, which
+# otherwise keeps http://localhost:8000 and wins over the repo's value (run_compose loads
+# it last). Auth uses it for redirects and email links; the backend hands it to browsers.
+PUBLIC_URL="$(read_env_file_value SUPABASE_PUBLIC_URL "${ENV_FILE}")"
+PUBLIC_URL="${PUBLIC_URL%/}"
+if [[ -n "${PUBLIC_URL}" ]]; then
+  if [[ ! "${PUBLIC_URL}" =~ ^https?://[^/[:space:]]+$ ]]; then
+    echo "Error: SUPABASE_PUBLIC_URL in ${ENV_FILE} must look like https://versal.example.com (got '${PUBLIC_URL}')" >&2
+    exit 1
+  fi
+  update_env_key "SUPABASE_PUBLIC_URL" "${PUBLIC_URL}" "${SUPABASE_ENV_FILE}"
+  update_env_key "API_EXTERNAL_URL" "${PUBLIC_URL}" "${SUPABASE_ENV_FILE}"
+  PUBLIC_HOST="${PUBLIC_URL#*://}"
+  PUBLIC_HOST="${PUBLIC_HOST%:*}"
+  if [[ "${PUBLIC_HOST}" == "localhost" || "${PUBLIC_HOST}" == "127.0.0.1" ]]; then
+    echo "  SUPABASE_PUBLIC_URL=${PUBLIC_URL}: localhost only. If people open Versal at a domain,"
+    echo "  set SUPABASE_PUBLIC_URL in ${ENV_FILE} to that address (e.g. https://versal.example.com)."
+  else
+    update_env_key "SITE_URL" "${PUBLIC_URL}" "${SUPABASE_ENV_FILE}"
+    # Also allow redirects back to the app opened on the server itself
+    LOCAL_APP_URL="http://localhost"
+    if [[ "${FRONTEND_PORT:-80}" != "80" ]]; then
+      LOCAL_APP_URL="${LOCAL_APP_URL}:${FRONTEND_PORT}"
+    fi
+    REDIRECT_URLS="$(read_env_file_value ADDITIONAL_REDIRECT_URLS "${SUPABASE_ENV_FILE}")"
+    for redirect_url in "${PUBLIC_URL}/**" "${LOCAL_APP_URL}/**"; do
+      case ",${REDIRECT_URLS}," in
+        *",${redirect_url},"*) ;;
+        *) REDIRECT_URLS="${REDIRECT_URLS:+${REDIRECT_URLS},}${redirect_url}" ;;
+      esac
+    done
+    update_env_key "ADDITIONAL_REDIRECT_URLS" "${REDIRECT_URLS}" "${SUPABASE_ENV_FILE}"
+    echo "  Public address: ${PUBLIC_URL} (SUPABASE_PUBLIC_URL, API_EXTERNAL_URL, SITE_URL)"
+  fi
+fi
+echo "✓ Auth settings synced to ${SUPABASE_ENV_FILE}"
+
 # Reload .env to get updated values
 set -a
 source "${ENV_FILE}" 2>/dev/null || true
@@ -1409,7 +1467,18 @@ PYTHON
     ensure_triggers_enabled "${db_container}"
 
   fi
-  
+
+  # With public sign-up off in Supabase Auth, also hide Versal's Sign Up tab (the
+  # "Enable sign-up" switch in Settings), which would otherwise only show an error.
+  if [[ "${AUTH_DISABLE_SIGNUP}" == "true" ]] && [[ -n "${db_container}" ]]; then
+    if docker exec "${db_container}" psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c \
+      "UPDATE public.system_settings SET setting_value = 'false'::jsonb, updated_at = NOW() WHERE setting_key = 'enable_signup';" >/dev/null 2>&1; then
+      echo "✓ Public sign-up is off (SUPABASE_DISABLE_SIGNUP=true): Sign Up tab hidden"
+    else
+      echo "Warning: could not hide the Sign Up tab; switch off 'Enable sign-up' in Versal's Settings" >&2
+    fi
+  fi
+
   echo ""
   echo "Supabase keys in .env file:"
   echo "  JWT_SECRET: ${JWT_SECRET:0:20}..."
@@ -1555,6 +1624,9 @@ echo ""
 echo "Application access:"
 echo "  Frontend (versal-app):  http://localhost:${FRONTEND_PORT:-80}"
 echo "  Backend  (versal-api): http://localhost:${BACKEND_PORT:-8000}"
+if [[ -n "${PUBLIC_HOST:-}" && "${PUBLIC_HOST}" != "localhost" && "${PUBLIC_HOST}" != "127.0.0.1" ]]; then
+  echo "  Public address: ${PUBLIC_URL} (forward it to port ${FRONTEND_PORT:-80} on this machine)"
+fi
 echo ""
 echo "Supabase access (via Kong API Gateway on port 8000):"
 echo "  Studio: http://localhost:8000"
