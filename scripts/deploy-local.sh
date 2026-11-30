@@ -674,38 +674,42 @@ update_env_key "ENABLE_EMAIL_AUTOCONFIRM" "${AUTH_AUTOCONFIRM}" "${SUPABASE_ENV_
 update_env_key "DISABLE_SIGNUP" "${AUTH_DISABLE_SIGNUP}" "${SUPABASE_ENV_FILE}"
 echo "  ENABLE_EMAIL_AUTOCONFIRM=${AUTH_AUTOCONFIRM}, DISABLE_SIGNUP=${AUTH_DISABLE_SIGNUP}"
 
-# Public address (VERSAL_PUBLIC_URL, e.g. https://versal.example.com): the app's nginx
-# forwards the Supabase APIs (/auth/v1, /rest/v1, ...), so Supabase's public URL is the
-# app's own address. Auth uses it for redirects and email links, and the backend hands it
-# to browsers. Left empty, everything stays on localhost, and browsers elsewhere fall back
-# to the address they opened the app at.
-VERSAL_PUBLIC_URL="${VERSAL_PUBLIC_URL:-}"
-VERSAL_PUBLIC_URL="${VERSAL_PUBLIC_URL%/}"
-if [[ -n "${VERSAL_PUBLIC_URL}" ]]; then
-  if [[ ! "${VERSAL_PUBLIC_URL}" =~ ^https?://[^/[:space:]]+$ ]]; then
-    echo "Error: VERSAL_PUBLIC_URL in ${ENV_FILE} must look like https://versal.example.com (got '${VERSAL_PUBLIC_URL}')" >&2
+# Public address: SUPABASE_PUBLIC_URL in the repo's .env (e.g. https://versal.example.com).
+# The app's nginx forwards the Supabase APIs (/auth/v1, /rest/v1, ...), so Supabase's
+# public URL is the address people open Versal at. Copy it into the Supabase .env, which
+# otherwise keeps http://localhost:8000 and wins over the repo's value (run_compose loads
+# it last). Auth uses it for redirects and email links; the backend hands it to browsers.
+PUBLIC_URL="$(read_env_file_value SUPABASE_PUBLIC_URL "${ENV_FILE}")"
+PUBLIC_URL="${PUBLIC_URL%/}"
+if [[ -n "${PUBLIC_URL}" ]]; then
+  if [[ ! "${PUBLIC_URL}" =~ ^https?://[^/[:space:]]+$ ]]; then
+    echo "Error: SUPABASE_PUBLIC_URL in ${ENV_FILE} must look like https://versal.example.com (got '${PUBLIC_URL}')" >&2
     exit 1
   fi
-  update_env_key "SITE_URL" "${VERSAL_PUBLIC_URL}" "${SUPABASE_ENV_FILE}"
-  update_env_key "API_EXTERNAL_URL" "${VERSAL_PUBLIC_URL}" "${SUPABASE_ENV_FILE}"
-  update_env_key "SUPABASE_PUBLIC_URL" "${VERSAL_PUBLIC_URL}" "${SUPABASE_ENV_FILE}"
-  # Also allow redirects back to the app opened on the server itself
-  LOCAL_APP_URL="http://localhost"
-  if [[ "${FRONTEND_PORT:-80}" != "80" ]]; then
-    LOCAL_APP_URL="${LOCAL_APP_URL}:${FRONTEND_PORT}"
+  update_env_key "SUPABASE_PUBLIC_URL" "${PUBLIC_URL}" "${SUPABASE_ENV_FILE}"
+  update_env_key "API_EXTERNAL_URL" "${PUBLIC_URL}" "${SUPABASE_ENV_FILE}"
+  PUBLIC_HOST="${PUBLIC_URL#*://}"
+  PUBLIC_HOST="${PUBLIC_HOST%:*}"
+  if [[ "${PUBLIC_HOST}" == "localhost" || "${PUBLIC_HOST}" == "127.0.0.1" ]]; then
+    echo "  SUPABASE_PUBLIC_URL=${PUBLIC_URL}: localhost only. If people open Versal at a domain,"
+    echo "  set SUPABASE_PUBLIC_URL in ${ENV_FILE} to that address (e.g. https://versal.example.com)."
+  else
+    update_env_key "SITE_URL" "${PUBLIC_URL}" "${SUPABASE_ENV_FILE}"
+    # Also allow redirects back to the app opened on the server itself
+    LOCAL_APP_URL="http://localhost"
+    if [[ "${FRONTEND_PORT:-80}" != "80" ]]; then
+      LOCAL_APP_URL="${LOCAL_APP_URL}:${FRONTEND_PORT}"
+    fi
+    REDIRECT_URLS="$(read_env_file_value ADDITIONAL_REDIRECT_URLS "${SUPABASE_ENV_FILE}")"
+    for redirect_url in "${PUBLIC_URL}/**" "${LOCAL_APP_URL}/**"; do
+      case ",${REDIRECT_URLS}," in
+        *",${redirect_url},"*) ;;
+        *) REDIRECT_URLS="${REDIRECT_URLS:+${REDIRECT_URLS},}${redirect_url}" ;;
+      esac
+    done
+    update_env_key "ADDITIONAL_REDIRECT_URLS" "${REDIRECT_URLS}" "${SUPABASE_ENV_FILE}"
+    echo "  Public address: ${PUBLIC_URL} (SUPABASE_PUBLIC_URL, API_EXTERNAL_URL, SITE_URL)"
   fi
-  REDIRECT_URLS="$(read_env_file_value ADDITIONAL_REDIRECT_URLS "${SUPABASE_ENV_FILE}")"
-  for redirect_url in "${VERSAL_PUBLIC_URL}/**" "${LOCAL_APP_URL}/**"; do
-    case ",${REDIRECT_URLS}," in
-      *",${redirect_url},"*) ;;
-      *) REDIRECT_URLS="${REDIRECT_URLS:+${REDIRECT_URLS},}${redirect_url}" ;;
-    esac
-  done
-  update_env_key "ADDITIONAL_REDIRECT_URLS" "${REDIRECT_URLS}" "${SUPABASE_ENV_FILE}"
-  echo "  Public address: ${VERSAL_PUBLIC_URL} (SITE_URL, API_EXTERNAL_URL, SUPABASE_PUBLIC_URL)"
-else
-  echo "  VERSAL_PUBLIC_URL is not set: auth redirects and email links point to localhost."
-  echo "  If people open Versal at a domain, set VERSAL_PUBLIC_URL in ${ENV_FILE}."
 fi
 echo "✓ Auth settings synced to ${SUPABASE_ENV_FILE}"
 
@@ -1620,8 +1624,8 @@ echo ""
 echo "Application access:"
 echo "  Frontend (versal-app):  http://localhost:${FRONTEND_PORT:-80}"
 echo "  Backend  (versal-api): http://localhost:${BACKEND_PORT:-8000}"
-if [[ -n "${VERSAL_PUBLIC_URL:-}" ]]; then
-  echo "  Public address: ${VERSAL_PUBLIC_URL} (forward it to port ${FRONTEND_PORT:-80} on this machine)"
+if [[ -n "${PUBLIC_HOST:-}" && "${PUBLIC_HOST}" != "localhost" && "${PUBLIC_HOST}" != "127.0.0.1" ]]; then
+  echo "  Public address: ${PUBLIC_URL} (forward it to port ${FRONTEND_PORT:-80} on this machine)"
 fi
 echo ""
 echo "Supabase access (via Kong API Gateway on port 8000):"
