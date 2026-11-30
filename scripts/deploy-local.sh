@@ -40,6 +40,11 @@ Environment Variables:
     The script uses the official Supabase Docker setup from GitHub and merges
     your custom services (api, app) with it.
 
+    SUPABASE_DATA_ROOT sets the folder for the Supabase Docker files (supabase-docker/).
+    It is read from the environment or the repo's .env and defaults to your own
+    ~/Documents, also when the script runs with sudo (files stay owned by you).
+    Run without sudo once your user is in the docker group.
+
 Examples:
     ./scripts/deploy-local.sh --target all  --project-name versal --core
     ./deploy-local.sh --target supabase
@@ -316,21 +321,76 @@ done
 echo "Deploying locally with Docker..."
 echo "Repository root: ${REPO_ROOT}"
 
+# Who ran this script? Under sudo, $HOME is /root, but the Supabase files belong in
+# the invoking user's own home folder.
+# shellcheck source=lib/invoking-user.sh
+source "${SCRIPT_DIR}/lib/invoking-user.sh"
+resolve_invoking_user
+
 # Check if Docker is running
 echo ""
 echo "Checking Docker..."
-if ! docker version >/dev/null 2>&1; then
+if ! DOCKER_VERSION_OUTPUT="$(docker version 2>&1)"; then
   echo "Error: Docker is not running or not accessible." >&2
-  echo "Please ensure Docker Desktop is running on macOS." >&2
+  if echo "${DOCKER_VERSION_OUTPUT}" | grep -qi "permission denied"; then
+    echo "Your user is not allowed to use Docker. To run this script without sudo:" >&2
+    echo "  sudo usermod -aG docker ${INVOKING_USER}" >&2
+    echo "then log out and back in (or run 'newgrp docker'), and try again." >&2
+  else
+    echo "Please ensure Docker is running (Docker Desktop on macOS)." >&2
+  fi
   exit 1
 fi
 echo "Docker is running"
 
-# Check for official Supabase setup (stored outside repo under ~/Documents)
-SUPABASE_DATA_ROOT="${SUPABASE_DATA_ROOT:-${HOME}/Documents}"
-mkdir -p "${SUPABASE_DATA_ROOT}"
+# Official Supabase setup lives outside the repo. SUPABASE_DATA_ROOT picks the folder:
+# from the environment, else from the repo's .env, else ~/Documents of the person who
+# ran this script (also under sudo, so it never ends up in /root/Documents).
+resolve_supabase_data_root "${REPO_ROOT}/.env"
+as_invoking_user mkdir -p "${SUPABASE_DATA_ROOT}" 2>/dev/null || mkdir -p "${SUPABASE_DATA_ROOT}"
 SUPABASE_DOCKER_DIR="${SUPABASE_DATA_ROOT}/supabase-docker"
 SETUP_SCRIPT="${SCRIPT_DIR}/setup-official-supabase.sh"
+echo ""
+echo "Supabase Docker files: ${SUPABASE_DOCKER_DIR}"
+
+# Under sudo, files this script creates (the Supabase .env with its keys, the repo's
+# .env) would be owned by root. Give them back to the person who ran it, so they can
+# read and edit them without sudo. Folders that containers write to keep the owner
+# the container set: Postgres refuses to start if its data folder changes owner.
+OWNERSHIP_FIX_PATHS=("${SUPABASE_DOCKER_DIR}" "${SUPABASE_DATA_ROOT}/.supabase-repo" "${REPO_ROOT}/.env")
+restore_file_ownership() {
+  local path
+  for path in "${OWNERSHIP_FIX_PATHS[@]}"; do
+    [[ -e "${path}" ]] || continue
+    find "${path}" \( -path "${path}/volumes/db/data" -o -path "${path}/volumes/storage" \) -prune \
+      -o -user 0 -exec chown -h "${INVOKING_UID}:${INVOKING_GID}" {} + 2>/dev/null || true
+  done
+}
+if [[ "${UNDER_SUDO}" == "true" ]]; then
+  restore_file_ownership
+  trap restore_file_ownership EXIT
+fi
+
+# Earlier versions of this script put the setup in /root/Documents when run with sudo.
+LEGACY_SUPABASE_DOCKER_DIR="${HOME}/Documents/supabase-docker"
+if [[ "${UNDER_SUDO}" == "true" ]] && [[ -f "${LEGACY_SUPABASE_DOCKER_DIR}/docker-compose.yml" ]] && \
+   [[ "${LEGACY_SUPABASE_DOCKER_DIR}" != "${SUPABASE_DOCKER_DIR}" ]] && \
+   [[ ! -f "${SUPABASE_DOCKER_DIR}/docker-compose.yml" ]]; then
+  echo ""
+  echo "Note: ${LEGACY_SUPABASE_DOCKER_DIR} holds a Supabase setup from an earlier sudo run."
+  echo "This run doesn't use it and will create a fresh setup (with an empty database) in"
+  echo "${SUPABASE_DOCKER_DIR}. To carry the old database over instead, stop here and run:"
+  echo "  sudo docker compose -p ${COMPOSE_PROJECT_NAME:-supabase} -f ${LEGACY_SUPABASE_DOCKER_DIR}/docker-compose.yml down"
+  echo "  sudo mv ${LEGACY_SUPABASE_DOCKER_DIR} ${SUPABASE_DATA_ROOT}/"
+  echo "then run this script again."
+  if [[ "${SKIP_ENV_CHECK}" == "false" ]]; then
+    read -r -p "Continue with a fresh setup? (yes/no): " CONFIRM_FRESH
+    if [[ "${CONFIRM_FRESH}" != "yes" ]]; then
+      echo "Aborted."
+      exit 0
+    fi
+  fi
+fi
 
 # An existing setup copied from a newer upstream Supabase has no 'kong' service
 # (renamed to 'api-gw' in Aug 2026), which this script and docker-compose.versal.yml
