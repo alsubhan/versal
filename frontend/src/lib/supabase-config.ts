@@ -1,6 +1,29 @@
 import { createClient } from '@supabase/supabase-js';
 import type { Database } from '@/integrations/supabase/types';
 
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '0.0.0.0']);
+
+function isLoopbackHost(hostname: string): boolean {
+  return LOOPBACK_HOSTS.has(hostname) || hostname.endsWith('.localhost');
+}
+
+// A Supabase URL on localhost only works in a browser running on the server itself.
+// When the app is opened from anywhere else (a public domain, a tunnel, a LAN IP),
+// use the app's own origin instead: the app's nginx forwards /auth/v1, /rest/v1,
+// /storage/v1 and /realtime/v1 to Supabase.
+export function resolveBrowserSupabaseUrl(configuredUrl: string, pageOrigin: string = window.location.origin): string {
+  try {
+    const configured = new URL(configuredUrl);
+    const page = new URL(pageOrigin);
+    if (isLoopbackHost(configured.hostname) && !isLoopbackHost(page.hostname)) {
+      return page.origin;
+    }
+  } catch {
+    // Not a valid URL: leave it as it is
+  }
+  return configuredUrl;
+}
+
 let supabaseClient: ReturnType<typeof createClient<Database>> | null = null;
 let configSource: 'backend' | 'fallback' | null = null;
 let clientPromise: Promise<any> | null = null;
@@ -39,13 +62,15 @@ export async function getSupabaseClient() {
         throw new Error('Invalid config structure: missing url or publishable_key');
       }
       
+      const supabaseUrl = resolveBrowserSupabaseUrl(config.url);
       console.log('✅ Successfully fetched Supabase configuration from backend:', {
         url: config.url,
+        browserUrl: supabaseUrl,
         publishable_key: config.publishable_key.substring(0, 20) + '...'
       });
       
       // Create Supabase client with fetched configuration
-      supabaseClient = createClient<Database>(config.url, config.publishable_key, {
+      supabaseClient = createClient<Database>(supabaseUrl, config.publishable_key, {
         auth: {
           storage: localStorage,
           persistSession: true,

@@ -2677,7 +2677,7 @@ def get_users(payload=Depends(require_role(["admin"]))):
         auth_user = {}
         try:
             auth_resp = requests.get(
-                f"{SUPABASE_URL}/auth/v1/admin/users/{profile['id']}",
+                f"{SUPABASE_INTERNAL_URL}/auth/v1/admin/users/{profile['id']}",
                 headers={
                     "apiKey": SUPABASE_SERVICE_KEY,
                     "Authorization": f"Bearer {SUPABASE_SERVICE_KEY}",
@@ -2734,7 +2734,7 @@ def check_duplicate_user_email(email: str, exclude_user_id: str = None):
         try:
             # This is a fallback - check if user exists in auth
             resp = requests.get(
-                f"{SUPABASE_URL}/auth/v1/admin/users",
+                f"{SUPABASE_INTERNAL_URL}/auth/v1/admin/users",
                 headers={
                     "apiKey": SUPABASE_SERVICE_KEY,
                     "Authorization": f"Bearer {SUPABASE_SERVICE_KEY}",
@@ -2787,9 +2787,10 @@ def create_user(user: dict = Body(...), payload=Depends(require_role(["admin"]))
                     detail="SUPABASE_ANON_KEY environment variable is not set. Cannot create user."
                 )
             
-            # Use PUBLIC URL if available (for external access), otherwise fall back to INTERNAL URL
-            # When running in Docker, INTERNAL URL should work for backend-to-backend calls
-            supabase_url_for_auth = SUPABASE_PUBLIC_URL or SUPABASE_INTERNAL_URL
+            # Server-to-server call: use the INTERNAL URL. The PUBLIC URL is for browsers
+            # (inside the container, localhost:8000 is the API itself, and a public domain
+            # would send the request out to the internet and back).
+            supabase_url_for_auth = SUPABASE_INTERNAL_URL or SUPABASE_PUBLIC_URL
             if not supabase_url_for_auth:
                 raise HTTPException(
                     status_code=500,
@@ -2940,7 +2941,7 @@ def delete_user(user_id: str, payload=Depends(require_role(["admin"]))):
     # Then delete from auth.users (optional - you might want to keep auth user for audit)
     try:
         resp = requests.delete(
-            f"{SUPABASE_URL}/auth/v1/admin/users/{user_id}",
+            f"{SUPABASE_INTERNAL_URL}/auth/v1/admin/users/{user_id}",
             headers={
                 "apiKey": SUPABASE_SERVICE_KEY,
                 "Authorization": f"Bearer {SUPABASE_SERVICE_KEY}",

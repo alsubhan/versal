@@ -655,6 +655,60 @@ if ! grep -q "^POSTGRES_PORT=" "${SUPABASE_ENV_FILE}" 2>/dev/null; then
 fi
 echo "✓ Keys synced to ${SUPABASE_ENV_FILE}"
 
+# Supabase Auth settings, driven by the repo's .env like the keys above.
+# Sign-up: the upstream defaults require email confirmation through a mail server that
+# isn't part of this setup, so every sign-up fails. SUPABASE_MAILER_AUTOCONFIRM (default
+# true) turns accounts on right away; set it to false once SMTP_* in the Supabase .env
+# points at a real mail server.
+echo ""
+echo "Syncing auth settings to Supabase .env file..."
+AUTH_AUTOCONFIRM="$(printf '%s' "${SUPABASE_MAILER_AUTOCONFIRM:-true}" | tr '[:upper:]' '[:lower:]')"
+AUTH_DISABLE_SIGNUP="$(printf '%s' "${SUPABASE_DISABLE_SIGNUP:-false}" | tr '[:upper:]' '[:lower:]')"
+for flag in "SUPABASE_MAILER_AUTOCONFIRM=${AUTH_AUTOCONFIRM}" "SUPABASE_DISABLE_SIGNUP=${AUTH_DISABLE_SIGNUP}"; do
+  if [[ "${flag#*=}" != "true" && "${flag#*=}" != "false" ]]; then
+    echo "Error: ${flag%%=*} in ${ENV_FILE} must be true or false (got '${flag#*=}')" >&2
+    exit 1
+  fi
+done
+update_env_key "ENABLE_EMAIL_AUTOCONFIRM" "${AUTH_AUTOCONFIRM}" "${SUPABASE_ENV_FILE}"
+update_env_key "DISABLE_SIGNUP" "${AUTH_DISABLE_SIGNUP}" "${SUPABASE_ENV_FILE}"
+echo "  ENABLE_EMAIL_AUTOCONFIRM=${AUTH_AUTOCONFIRM}, DISABLE_SIGNUP=${AUTH_DISABLE_SIGNUP}"
+
+# Public address (VERSAL_PUBLIC_URL, e.g. https://versal.example.com): the app's nginx
+# forwards the Supabase APIs (/auth/v1, /rest/v1, ...), so Supabase's public URL is the
+# app's own address. Auth uses it for redirects and email links, and the backend hands it
+# to browsers. Left empty, everything stays on localhost, and browsers elsewhere fall back
+# to the address they opened the app at.
+VERSAL_PUBLIC_URL="${VERSAL_PUBLIC_URL:-}"
+VERSAL_PUBLIC_URL="${VERSAL_PUBLIC_URL%/}"
+if [[ -n "${VERSAL_PUBLIC_URL}" ]]; then
+  if [[ ! "${VERSAL_PUBLIC_URL}" =~ ^https?://[^/[:space:]]+$ ]]; then
+    echo "Error: VERSAL_PUBLIC_URL in ${ENV_FILE} must look like https://versal.example.com (got '${VERSAL_PUBLIC_URL}')" >&2
+    exit 1
+  fi
+  update_env_key "SITE_URL" "${VERSAL_PUBLIC_URL}" "${SUPABASE_ENV_FILE}"
+  update_env_key "API_EXTERNAL_URL" "${VERSAL_PUBLIC_URL}" "${SUPABASE_ENV_FILE}"
+  update_env_key "SUPABASE_PUBLIC_URL" "${VERSAL_PUBLIC_URL}" "${SUPABASE_ENV_FILE}"
+  # Also allow redirects back to the app opened on the server itself
+  LOCAL_APP_URL="http://localhost"
+  if [[ "${FRONTEND_PORT:-80}" != "80" ]]; then
+    LOCAL_APP_URL="${LOCAL_APP_URL}:${FRONTEND_PORT}"
+  fi
+  REDIRECT_URLS="$(read_env_file_value ADDITIONAL_REDIRECT_URLS "${SUPABASE_ENV_FILE}")"
+  for redirect_url in "${VERSAL_PUBLIC_URL}/**" "${LOCAL_APP_URL}/**"; do
+    case ",${REDIRECT_URLS}," in
+      *",${redirect_url},"*) ;;
+      *) REDIRECT_URLS="${REDIRECT_URLS:+${REDIRECT_URLS},}${redirect_url}" ;;
+    esac
+  done
+  update_env_key "ADDITIONAL_REDIRECT_URLS" "${REDIRECT_URLS}" "${SUPABASE_ENV_FILE}"
+  echo "  Public address: ${VERSAL_PUBLIC_URL} (SITE_URL, API_EXTERNAL_URL, SUPABASE_PUBLIC_URL)"
+else
+  echo "  VERSAL_PUBLIC_URL is not set: auth redirects and email links point to localhost."
+  echo "  If people open Versal at a domain, set VERSAL_PUBLIC_URL in ${ENV_FILE}."
+fi
+echo "✓ Auth settings synced to ${SUPABASE_ENV_FILE}"
+
 # Reload .env to get updated values
 set -a
 source "${ENV_FILE}" 2>/dev/null || true
@@ -1555,6 +1609,9 @@ echo ""
 echo "Application access:"
 echo "  Frontend (versal-app):  http://localhost:${FRONTEND_PORT:-80}"
 echo "  Backend  (versal-api): http://localhost:${BACKEND_PORT:-8000}"
+if [[ -n "${VERSAL_PUBLIC_URL:-}" ]]; then
+  echo "  Public address: ${VERSAL_PUBLIC_URL} (forward it to port ${FRONTEND_PORT:-80} on this machine)"
+fi
 echo ""
 echo "Supabase access (via Kong API Gateway on port 8000):"
 echo "  Studio: http://localhost:8000"
