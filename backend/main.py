@@ -2773,32 +2773,10 @@ def create_user(user: dict = Body(...), payload=Depends(require_role(["admin"]))
         if check_duplicate_user_name(name):
             raise HTTPException(status_code=409, detail=f"A user with name '{name}' already exists")
         
-        # Use the same approach as frontend signup - this will trigger the database trigger
-        # to automatically create the profile
+        # Create the user through the Auth admin API (service role key). Unlike a normal
+        # sign-up, this works when public sign-up is turned off (DISABLE_SIGNUP=true) and
+        # needs no email confirmation. The handle_new_user trigger creates the profile.
         try:
-            # Use the anon key for signup (like frontend does)
-            from supabase import create_client
-            
-            # Validate environment variables
-            anon_key = os.getenv("SUPABASE_ANON_KEY")
-            if not anon_key:
-                raise HTTPException(
-                    status_code=500, 
-                    detail="SUPABASE_ANON_KEY environment variable is not set. Cannot create user."
-                )
-            
-            # Server-to-server call: use the INTERNAL URL. The PUBLIC URL is for browsers
-            # (inside the container, localhost:8000 is the API itself, and a public domain
-            # would send the request out to the internet and back).
-            supabase_url_for_auth = SUPABASE_INTERNAL_URL or SUPABASE_PUBLIC_URL
-            if not supabase_url_for_auth:
-                raise HTTPException(
-                    status_code=500,
-                    detail="Neither SUPABASE_PUBLIC_URL nor SUPABASE_INTERNAL_URL is set. Cannot create user."
-                )
-            
-            anon_supabase = create_client(supabase_url_for_auth, anon_key)
-            
             # Prepare user metadata (this will be used by the database trigger)
             user_metadata = {
                 "username": email.split("@")[0],
@@ -2806,13 +2784,11 @@ def create_user(user: dict = Body(...), payload=Depends(require_role(["admin"]))
                 "role": user.get("role") or "staff"
             }
             
-            # Sign up the user (this will trigger the database trigger)
-            auth_response = anon_supabase.auth.sign_up({
+            auth_response = supabase.auth.admin.create_user({
                 "email": email,
                 "password": password,
-                "options": {
-                    "data": user_metadata
-                }
+                "email_confirm": True,
+                "user_metadata": user_metadata
             })
             
             # Check for auth errors

@@ -1463,7 +1463,18 @@ PYTHON
     ensure_triggers_enabled "${db_container}"
 
   fi
-  
+
+  # With public sign-up off in Supabase Auth, also hide Versal's Sign Up tab (the
+  # "Enable sign-up" switch in Settings), which would otherwise only show an error.
+  if [[ "${AUTH_DISABLE_SIGNUP}" == "true" ]] && [[ -n "${db_container}" ]]; then
+    if docker exec "${db_container}" psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c \
+      "UPDATE public.system_settings SET setting_value = 'false'::jsonb, updated_at = NOW() WHERE setting_key = 'enable_signup';" >/dev/null 2>&1; then
+      echo "✓ Public sign-up is off (SUPABASE_DISABLE_SIGNUP=true): Sign Up tab hidden"
+    else
+      echo "Warning: could not hide the Sign Up tab; switch off 'Enable sign-up' in Versal's Settings" >&2
+    fi
+  fi
+
   echo ""
   echo "Supabase keys in .env file:"
   echo "  JWT_SECRET: ${JWT_SECRET:0:20}..."
