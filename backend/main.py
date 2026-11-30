@@ -406,9 +406,10 @@ def to_camel_case_user(user):
 async def get_user_role_and_permissions(user_id: str, client: Client) -> Dict[str, Any]:
     """Helper to fetch user role and permissions from database."""
     try:
-        # Load profile with joined roles table
-        # We try to get role (old enum) for fallback and roles(name, permissions) for newer system
-        res = client.table("profiles").select("role, role_id, roles(name, permissions)").eq("id", user_id).execute()
+        # Load profile with joined roles table. Select "*" rather than naming the old
+        # "role" enum column: databases created from supabase/init.sql don't have it,
+        # and asking for a missing column fails the query, which denied every request.
+        res = client.table("profiles").select("*, roles(name, permissions)").eq("id", user_id).execute()
         
         if not res.data:
             return {"role": None, "permissions": []}
@@ -2657,7 +2658,8 @@ def delete_role(role_id: str, payload=Depends(require_role(["admin"]))):
 def get_users(payload=Depends(require_role(["admin"]))):
     try:
         # Get profiles data with joined roles
-        profiles_data = supabase.table("profiles").select("id, username, full_name, is_active, role, role_id, created_at, updated_at, roles(name, permissions)").execute()
+        # "*" includes the old "role" column only where it exists (see get_user_role_and_permissions)
+        profiles_data = supabase.table("profiles").select("*, roles(name, permissions)").execute()
     except Exception as e:
         print(f"Error fetching profiles: {str(e)}")
         return JSONResponse(content=[])
